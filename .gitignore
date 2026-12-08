@@ -1,0 +1,17 @@
+build*/
+cmake-build*/
+CMakeFiles/
+CMakeCache.txt
+CTestTestfile.cmake
+cmake_install.cmake
+compile_commands.json
+Testing/
+generated/
+*.o
+*.skel.h
+vmlinux.h
+perf.data*
+*.log
+*.svg
+__pycache__/
+*.pyc

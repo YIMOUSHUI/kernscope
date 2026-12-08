@@ -1,0 +1,15 @@
+if(KIND STREQUAL "btf")
+    set(args btf dump file "${INPUT}" format c)
+elseif(KIND STREQUAL "skeleton")
+    set(args gen skeleton "${INPUT}" name m1_smoke)
+else()
+    message(FATAL_ERROR "Unknown generated header kind: ${KIND}")
+endif()
+
+execute_process(COMMAND "${TOOL}" ${args}
+    OUTPUT_FILE "${OUTPUT}.tmp" RESULT_VARIABLE status)
+if(NOT status STREQUAL "0")
+    file(REMOVE "${OUTPUT}.tmp")
+    message(FATAL_ERROR "bpftool ${KIND} generation failed: ${status}")
+endif()
+file(RENAME "${OUTPUT}.tmp" "${OUTPUT}")
