@@ -3,7 +3,31 @@ project(kernscope LANGUAGES CXX)
 
 enable_testing()
 find_package(PkgConfig REQUIRED)
+set(KERNSCOPE_LIBBPF_PREFIX "" CACHE PATH "Optional prefix of a separately installed libbpf")
+if(KERNSCOPE_LIBBPF_PREFIX)
+    unset(libbpf_pc CACHE)
+    find_file(libbpf_pc libbpf.pc
+        HINTS "${KERNSCOPE_LIBBPF_PREFIX}"
+        PATH_SUFFIXES "lib/${CMAKE_LIBRARY_ARCHITECTURE}/pkgconfig"
+                      lib64/pkgconfig lib/pkgconfig share/pkgconfig
+        NO_DEFAULT_PATH REQUIRED)
+    get_filename_component(libbpf_pc_dir "${libbpf_pc}" DIRECTORY)
+    set(previous_pkg_config_path "$ENV{PKG_CONFIG_PATH}")
+    set(ENV{PKG_CONFIG_PATH} "${libbpf_pc_dir}:$ENV{PKG_CONFIG_PATH}")
+endif()
+if(NOT "${KERNSCOPE_OLD_LIBBPF_PREFIX}" STREQUAL "${KERNSCOPE_LIBBPF_PREFIX}")
+    unset(__pkg_config_checked_LIBBPF CACHE)
+    unset(pkgcfg_lib_LIBBPF_bpf CACHE)
+endif()
 pkg_check_modules(LIBBPF REQUIRED IMPORTED_TARGET libbpf>=0.5)
+if(KERNSCOPE_LIBBPF_PREFIX)
+    pkg_get_variable(selected_pc_dir libbpf pcfiledir)
+    set(ENV{PKG_CONFIG_PATH} "${previous_pkg_config_path}")
+    if(NOT selected_pc_dir STREQUAL libbpf_pc_dir)
+        message(FATAL_ERROR "pkg-config selected libbpf from ${selected_pc_dir}, expected ${libbpf_pc_dir}")
+    endif()
+endif()
+set(KERNSCOPE_OLD_LIBBPF_PREFIX "${KERNSCOPE_LIBBPF_PREFIX}" CACHE INTERNAL "Configured libbpf prefix")
 string(REGEX MATCH "^([0-9]+)\\.([0-9]+)" libbpf_version "${LIBBPF_VERSION}")
 if(NOT libbpf_version)
     message(FATAL_ERROR "Cannot parse libbpf version: ${LIBBPF_VERSION}")
@@ -34,10 +58,6 @@ set(generated "${CMAKE_CURRENT_BINARY_DIR}/generated")
 file(MAKE_DIRECTORY "${generated}")
 set(generate "${CMAKE_CURRENT_SOURCE_DIR}/cmake/generate_header.cmake")
 set(vmlinux_header "${generated}/vmlinux.h")
-set(bpf_source "${CMAKE_CURRENT_SOURCE_DIR}/bpf/m1_smoke.bpf.c")
-set(common_types "${CMAKE_CURRENT_SOURCE_DIR}/include/kernscope/common_types.h")
-set(bpf_object "${generated}/m1_smoke.bpf.o")
-set(skeleton "${generated}/m1_smoke.skel.h")
 set(bpf_includes "-I${generated}" "-I${CMAKE_CURRENT_SOURCE_DIR}/include")
 foreach(dir IN LISTS LIBBPF_INCLUDE_DIRS)
     list(APPEND bpf_includes "-I${dir}")
@@ -52,21 +72,34 @@ add_custom_command(
             "-DINPUT=${vmlinux_btf}" "-DOUTPUT=${vmlinux_header}" -P "${generate}"
     DEPENDS "${vmlinux_btf}" "${generated}/btf-input.txt" "${generate}"
     VERBATIM)
-add_custom_command(
-    OUTPUT "${bpf_object}"
-    COMMAND "${KERNSCOPE_CLANG}" -O2 -g -target bpf "-D__TARGET_ARCH_${bpf_arch}"
-            -DKERNSCOPE_BPF -Wall -Wextra ${bpf_includes}
-            -c "${bpf_source}" -o "${bpf_object}.tmp"
-    COMMAND "${KERNSCOPE_LLVM_STRIP}" -g "${bpf_object}.tmp"
-    COMMAND "${CMAKE_COMMAND}" -E rename "${bpf_object}.tmp" "${bpf_object}"
-    DEPENDS "${bpf_source}" "${common_types}" "${vmlinux_header}"
-    VERBATIM)
-add_custom_command(
-    OUTPUT "${skeleton}"
-    COMMAND "${CMAKE_COMMAND}" "-DTOOL=${KERNSCOPE_BPFTOOL}" -DKIND=skeleton
-            "-DINPUT=${bpf_object}" "-DOUTPUT=${skeleton}" -P "${generate}"
-    DEPENDS "${bpf_object}" "${generate}"
-    VERBATIM)
+add_custom_target(kernscope_vmlinux DEPENDS "${vmlinux_header}")
+
+function(kernscope_bpf name source abi)
+    set(bpf_source "${CMAKE_CURRENT_SOURCE_DIR}/bpf/${source}")
+    set(common_types "${CMAKE_CURRENT_SOURCE_DIR}/include/kernscope/common_types.h"
+                     "${CMAKE_CURRENT_SOURCE_DIR}/include/kernscope/${abi}")
+    set(bpf_object "${generated}/${name}.bpf.o")
+    set(skeleton "${generated}/${name}.skel.h")
+    add_custom_command(
+        OUTPUT "${bpf_object}"
+        COMMAND "${KERNSCOPE_CLANG}" -O2 -g -target bpf "-D__TARGET_ARCH_${bpf_arch}"
+                -DKERNSCOPE_BPF -Wall -Wextra ${bpf_includes}
+                -c "${bpf_source}" -o "${bpf_object}.tmp"
+        COMMAND "${KERNSCOPE_LLVM_STRIP}" -g "${bpf_object}.tmp"
+        COMMAND "${CMAKE_COMMAND}" -E rename "${bpf_object}.tmp" "${bpf_object}"
+        DEPENDS "${bpf_source}" "${common_types}" "${vmlinux_header}"
+        VERBATIM)
+    add_custom_command(
+        OUTPUT "${skeleton}"
+        COMMAND "${CMAKE_COMMAND}" "-DTOOL=${KERNSCOPE_BPFTOOL}" -DKIND=skeleton
+                "-DINPUT=${bpf_object}" "-DOUTPUT=${skeleton}" "-DSKELETON_NAME=${name}" -P "${generate}"
+        DEPENDS "${bpf_object}" "${generate}"
+        VERBATIM)
+    set(${name}_skeleton "${skeleton}" PARENT_SCOPE)
+endfunction()
+
+kernscope_bpf(m1_smoke m1_smoke.bpf.c common_types.h)
+kernscope_bpf(m2_mem m2_mem.bpf.c m2_types.h)
 
 function(kernscope_cpp target)
     set_target_properties("${target}" PROPERTIES
@@ -75,15 +108,34 @@ function(kernscope_cpp target)
     target_include_directories("${target}" PRIVATE include src)
 endfunction()
 
+function(kernscope_loader target)
+    kernscope_cpp("${target}")
+    add_dependencies("${target}" kernscope_vmlinux)
+    target_include_directories("${target}" SYSTEM PRIVATE "${generated}")
+    target_compile_definitions("${target}" PRIVATE
+        KERNSCOPE_LIBBPF_MAJOR=${libbpf_major}
+        KERNSCOPE_LIBBPF_MINOR=${libbpf_minor})
+    target_link_libraries("${target}" PRIVATE PkgConfig::LIBBPF)
+endfunction()
+
 add_executable(kernscope_m1 src/main.cpp src/cli_options.cpp
-    src/m1_runner.cpp src/btf_target.cpp "${skeleton}")
-kernscope_cpp(kernscope_m1)
-target_include_directories(kernscope_m1 SYSTEM PRIVATE "${generated}")
-target_compile_definitions(kernscope_m1 PRIVATE
-    KERNSCOPE_LIBBPF_MAJOR=${libbpf_major}
-    KERNSCOPE_LIBBPF_MINOR=${libbpf_minor})
-target_link_libraries(kernscope_m1 PRIVATE PkgConfig::LIBBPF)
+    src/m1_runner.cpp src/btf_target.cpp "${m1_smoke_skeleton}")
+kernscope_loader(kernscope_m1)
+
+add_executable(kernscope_m2 src/m2_main.cpp src/m2_runner.cpp src/m2_options.cpp
+    src/m2_analysis.cpp src/kallsyms.cpp src/btf_target.cpp "${m2_mem_skeleton}")
+kernscope_loader(kernscope_m2)
+
+find_package(Threads REQUIRED)
+add_executable(kernscope_m2_bench tools/m2_mem_bench.cpp src/m2_options.cpp)
+kernscope_cpp(kernscope_m2_bench)
+target_link_libraries(kernscope_m2_bench PRIVATE Threads::Threads)
 
 add_executable(kernscope_m1_test tests/m1_abi_test.cpp src/cli_options.cpp)
 kernscope_cpp(kernscope_m1_test)
 add_test(NAME kernscope_m1_test COMMAND kernscope_m1_test)
+
+add_executable(kernscope_m2_test tests/m2_unit_test.cpp
+    src/m2_options.cpp src/kallsyms.cpp src/m2_analysis.cpp)
+kernscope_cpp(kernscope_m2_test)
+add_test(NAME kernscope_m2_test COMMAND kernscope_m2_test)

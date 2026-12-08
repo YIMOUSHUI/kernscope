@@ -13,7 +13,8 @@ public:
     BtfTarget(const BtfTarget&) = delete;
     BtfTarget& operator=(const BtfTarget&) = delete;
 
-    void prepare(const std::string& requested, const void* object, std::size_t objectSize);
+    void prepare(const std::string& requested, const void* object, std::size_t objectSize,
+                 const char* program = "kernscope_m1");
     const char* customPath() const noexcept;
 
 private:

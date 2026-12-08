@@ -1,7 +1,7 @@
 if(KIND STREQUAL "btf")
     set(args btf dump file "${INPUT}" format c)
 elseif(KIND STREQUAL "skeleton")
-    set(args gen skeleton "${INPUT}" name m1_smoke)
+    set(args gen skeleton "${INPUT}" name "${SKELETON_NAME}")
 else()
     message(FATAL_ERROR "Unknown generated header kind: ${KIND}")
 endif()

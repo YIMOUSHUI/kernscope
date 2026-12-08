@@ -27,7 +27,8 @@ const char* BtfTarget::customPath() const noexcept
     return path_.empty() ? nullptr : path_.c_str();
 }
 
-void BtfTarget::prepare(const std::string& requested, const void* object, std::size_t objectSize)
+void BtfTarget::prepare(const std::string& requested, const void* object, std::size_t objectSize,
+                        const char* program)
 {
 #if KERNSCOPE_LIBBPF_MAJOR == 0
     const auto input = std::filesystem::absolute(
@@ -50,7 +51,7 @@ void BtfTarget::prepare(const std::string& requested, const void* object, std::s
         throw std::system_error(errno, std::generic_category(), "mkdtemp for compatible BTF");
     }
     temporaryDirectory_ = directory;
-    const auto objectPath = temporaryDirectory_ / "m1_smoke.bpf.o";
+    const auto objectPath = temporaryDirectory_ / "object.bpf.o";
     const auto minimalPath = temporaryDirectory_ / "vmlinux.min.btf";
     {
         std::ofstream file(objectPath, std::ios::binary);
@@ -84,10 +85,11 @@ void BtfTarget::prepare(const std::string& requested, const void* object, std::s
     }
     btf__free(parsed);
     path_ = minimalPath.string();
-    std::cerr << "kernscope_m1: using minimal CO-RE BTF for " << input.string() << '\n';
+    std::cerr << program << ": using minimal CO-RE BTF for " << input.string() << '\n';
 #else
     (void)object;
     (void)objectSize;
+    (void)program;
     path_ = requested;
 #endif
 }

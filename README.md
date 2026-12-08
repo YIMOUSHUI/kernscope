@@ -59,3 +59,54 @@ pkg-config to find the target libbpf. Pass the board's BTF file via
 `CMAKE_SYSTEM_PROCESSOR` to `__TARGET_ARCH_arm64`. Clang, llvm-strip and
 bpftool run on the build host. Run the verification script on the target
 with its matching userspace libraries.
+
+## M2 memory lifetime comparison
+
+`kernscope_m2` attaches six CO-RE tracepoints for kmalloc, kfree, page
+allocation/free, and direct reclaim. Stream mode emits selected allocations
+and all frees for userspace pointer matching. Kernel aggregation matches
+by pointer in a global hash and emits only enabled large-allocation and
+direct-reclaim alerts. This permits cross-thread, cross-process and
+cross-CPU frees without attributing unrelated allocations to the filter.
+
+```sh
+./build/kernscope_m2 --help
+# Run both CTest targets without sudo
+ctest --test-dir build --output-on-failure
+# Run the four workloads and retain the raw reports in build/m2-verify.*
+sudo bash scripts/m2_verify.sh
+```
+
+`--pid` selects a TGID and `--tid` selects one TID. When both are supplied,
+both must match the allocation. `--no-stack` keeps call-site symbolization
+and skips stack capture. Symbols come from `/proc/kallsyms` and depend on
+the host's address visibility. A zero alert threshold disables that alert.
+
+`top_leaks` lists live allocations older than the configured threshold
+when the observation stops. `top_live` includes live allocations of any
+age. Legitimately live kernel objects can appear in either report. Stack
+IDs may be reused. Stream losses or alloc-map insertion failures can
+invalidate pairing, as indicated by `pairing_complete`. The histogram's
+last bin includes orders 10 and above. Free counts observe the
+`mm_page_free` tracepoint and can differ from allocation counts because
+the kernel also has a distinct batched-free tracepoint.
+
+The 5-second Stream/Kernel runs use the same process filter and disable
+stack capture to isolate delivery and matching overhead. The collector
+CPU fields cover collection, final drain and map reads. The workload
+reports the user and system CPU time of its full run separately. For
+`held_leak`, the expected group contains the 256 queued datagram heads;
+socket and memcg metadata may show up as other live groups. The cross-CPU
+assertion checks the aged datagram allocation groups after the receiver
+has drained, with metadata still visible in the raw report.
+
+To select an already installed independent libbpf, pass its installation
+prefix containing a usable `libbpf.pc`:
+
+```sh
+cmake -S . -B build-m2-libbpf14 -DCMAKE_BUILD_TYPE=Release \
+  -DKERNSCOPE_LIBBPF_PREFIX=/path/to/libbpf-prefix
+cmake --build build-m2-libbpf14 --parallel
+ctest --test-dir build-m2-libbpf14 --output-on-failure
+sudo bash scripts/m2_verify.sh build-m2-libbpf14
+```
