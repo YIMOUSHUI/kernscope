@@ -87,7 +87,7 @@ function(kernscope_bpf name source abi)
                 -c "${bpf_source}" -o "${bpf_object}.tmp"
         COMMAND "${KERNSCOPE_LLVM_STRIP}" -g "${bpf_object}.tmp"
         COMMAND "${CMAKE_COMMAND}" -E rename "${bpf_object}.tmp" "${bpf_object}"
-        DEPENDS "${bpf_source}" "${common_types}" "${vmlinux_header}"
+        DEPENDS "${bpf_source}" "${common_types}" "${vmlinux_header}" ${ARGN}
         VERBATIM)
     add_custom_command(
         OUTPUT "${skeleton}"
@@ -100,6 +100,8 @@ endfunction()
 
 kernscope_bpf(m1_smoke m1_smoke.bpf.c common_types.h)
 kernscope_bpf(m2_mem m2_mem.bpf.c m2_types.h)
+kernscope_bpf(m3_sched m3_sched.bpf.c m3_types.h
+    "${CMAKE_CURRENT_SOURCE_DIR}/include/kernscope/m3_math.h")
 
 function(kernscope_cpp target)
     set_target_properties("${target}" PROPERTIES
@@ -139,3 +141,16 @@ add_executable(kernscope_m2_test tests/m2_unit_test.cpp
     src/m2_options.cpp src/kallsyms.cpp src/m2_analysis.cpp)
 kernscope_cpp(kernscope_m2_test)
 add_test(NAME kernscope_m2_test COMMAND kernscope_m2_test)
+
+add_executable(kernscope_m3 src/m3_main.cpp src/m3_runner.cpp src/m3_options.cpp
+    src/m3_analysis.cpp src/irq_names.cpp src/btf_target.cpp "${m3_sched_skeleton}")
+kernscope_loader(kernscope_m3)
+
+add_executable(kernscope_m3_bench tools/m3_sched_bench.cpp src/m3_options.cpp)
+kernscope_cpp(kernscope_m3_bench)
+target_link_libraries(kernscope_m3_bench PRIVATE Threads::Threads)
+
+add_executable(kernscope_m3_test tests/m3_unit_test.cpp src/m3_options.cpp
+    src/m3_analysis.cpp src/irq_names.cpp)
+kernscope_cpp(kernscope_m3_test)
+add_test(NAME kernscope_m3_test COMMAND kernscope_m3_test)
