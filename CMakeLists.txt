@@ -80,10 +80,15 @@ function(kernscope_bpf name source abi)
                      "${CMAKE_CURRENT_SOURCE_DIR}/include/kernscope/${abi}")
     set(bpf_object "${generated}/${name}.bpf.o")
     set(skeleton "${generated}/${name}.skel.h")
+    set(bpf_flags)
+    if(name STREQUAL "m4_offcpu")
+        # BPF v3 exposes 64-bit atomic compare-and-exchange for shared maxima.
+        list(APPEND bpf_flags -mcpu=v3)
+    endif()
     add_custom_command(
         OUTPUT "${bpf_object}"
         COMMAND "${KERNSCOPE_CLANG}" -O2 -g -target bpf "-D__TARGET_ARCH_${bpf_arch}"
-                -DKERNSCOPE_BPF -Wall -Wextra ${bpf_includes}
+                -DKERNSCOPE_BPF -Wall -Wextra ${bpf_flags} ${bpf_includes}
                 -c "${bpf_source}" -o "${bpf_object}.tmp"
         COMMAND "${KERNSCOPE_LLVM_STRIP}" -g "${bpf_object}.tmp"
         COMMAND "${CMAKE_COMMAND}" -E rename "${bpf_object}.tmp" "${bpf_object}"
@@ -154,3 +159,24 @@ add_executable(kernscope_m3_test tests/m3_unit_test.cpp src/m3_options.cpp
     src/m3_analysis.cpp src/irq_names.cpp)
 kernscope_cpp(kernscope_m3_test)
 add_test(NAME kernscope_m3_test COMMAND kernscope_m3_test)
+
+kernscope_bpf(m4_offcpu m4_offcpu.bpf.c m4_types.h
+    "${CMAKE_CURRENT_SOURCE_DIR}/include/kernscope/m3_math.h"
+    "${CMAKE_CURRENT_SOURCE_DIR}/include/kernscope/m3_types.h")
+
+set(m4_common src/m4_options.cpp src/m4_analysis.cpp src/flamegraph_svg.cpp
+    src/user_syms.cpp src/kallsyms.cpp)
+add_executable(kernscope_m4 src/m4_main.cpp src/m4_runner.cpp src/btf_target.cpp
+    ${m4_common} "${m4_offcpu_skeleton}")
+kernscope_loader(kernscope_m4)
+
+add_executable(kernscope_m4_bench tools/m4_offcpu_bench.cpp src/m4_options.cpp)
+kernscope_cpp(kernscope_m4_bench)
+target_compile_options(kernscope_m4_bench PRIVATE -fno-omit-frame-pointer
+    -mno-omit-leaf-frame-pointer -fno-optimize-sibling-calls)
+target_link_options(kernscope_m4_bench PRIVATE -rdynamic)
+target_link_libraries(kernscope_m4_bench PRIVATE Threads::Threads)
+
+add_executable(kernscope_m4_test tests/m4_unit_test.cpp ${m4_common})
+kernscope_cpp(kernscope_m4_test)
+add_test(NAME kernscope_m4_test COMMAND kernscope_m4_test)
