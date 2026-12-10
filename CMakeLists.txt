@@ -4,13 +4,17 @@ project(kernscope LANGUAGES CXX)
 enable_testing()
 find_package(PkgConfig REQUIRED)
 set(KERNSCOPE_LIBBPF_PREFIX "" CACHE PATH "Optional prefix of a separately installed libbpf")
+option(KERNSCOPE_STATIC_LIBBPF "Link libbpf, libelf and zlib archives from the supplied prefix" OFF)
+if(KERNSCOPE_STATIC_LIBBPF AND NOT KERNSCOPE_LIBBPF_PREFIX)
+    message(FATAL_ERROR "KERNSCOPE_STATIC_LIBBPF requires a dependency prefix")
+endif()
 if(KERNSCOPE_LIBBPF_PREFIX)
     unset(libbpf_pc CACHE)
     find_file(libbpf_pc libbpf.pc
         HINTS "${KERNSCOPE_LIBBPF_PREFIX}"
         PATH_SUFFIXES "lib/${CMAKE_LIBRARY_ARCHITECTURE}/pkgconfig"
                       lib64/pkgconfig lib/pkgconfig share/pkgconfig
-        NO_DEFAULT_PATH REQUIRED)
+        NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH REQUIRED)
     get_filename_component(libbpf_pc_dir "${libbpf_pc}" DIRECTORY)
     set(previous_pkg_config_path "$ENV{PKG_CONFIG_PATH}")
     set(ENV{PKG_CONFIG_PATH} "${libbpf_pc_dir}:$ENV{PKG_CONFIG_PATH}")
@@ -35,6 +39,21 @@ endif()
 set(libbpf_major "${CMAKE_MATCH_1}")
 set(libbpf_minor "${CMAKE_MATCH_2}")
 message(STATUS "KernScope libbpf: ${LIBBPF_VERSION}")
+set(kernscope_libbpf PkgConfig::LIBBPF)
+if(KERNSCOPE_STATIC_LIBBPF)
+    add_library(kernscope_libbpf_static INTERFACE)
+    target_include_directories(kernscope_libbpf_static SYSTEM INTERFACE ${LIBBPF_INCLUDE_DIRS})
+    foreach(archive libbpf.a libelf.a libz.a)
+        set(archive_path "${LIBBPF_LIBDIR}/${archive}")
+        if(NOT EXISTS "${archive_path}")
+            message(FATAL_ERROR "Missing target archive: ${archive_path}")
+        endif()
+        target_link_libraries(kernscope_libbpf_static INTERFACE "${archive_path}")
+    endforeach()
+    target_link_libraries(kernscope_libbpf_static INTERFACE ${CMAKE_DL_LIBS})
+    set(kernscope_libbpf kernscope_libbpf_static)
+    message(STATUS "Linking target libbpf, libelf and zlib archives from ${LIBBPF_LIBDIR}")
+endif()
 
 find_program(KERNSCOPE_CLANG NAMES clang-14 clang REQUIRED)
 find_program(KERNSCOPE_LLVM_STRIP NAMES llvm-strip-14 llvm-strip REQUIRED)
@@ -122,7 +141,7 @@ function(kernscope_loader target)
     target_compile_definitions("${target}" PRIVATE
         KERNSCOPE_LIBBPF_MAJOR=${libbpf_major}
         KERNSCOPE_LIBBPF_MINOR=${libbpf_minor})
-    target_link_libraries("${target}" PRIVATE PkgConfig::LIBBPF)
+    target_link_libraries("${target}" PRIVATE "${kernscope_libbpf}")
 endfunction()
 
 add_executable(kernscope_m1 src/main.cpp src/cli_options.cpp
@@ -180,3 +199,20 @@ target_link_libraries(kernscope_m4_bench PRIVATE Threads::Threads)
 add_executable(kernscope_m4_test tests/m4_unit_test.cpp ${m4_common})
 kernscope_cpp(kernscope_m4_test)
 add_test(NAME kernscope_m4_test COMMAND kernscope_m4_test)
+
+if(CMAKE_CROSSCOMPILING AND bpf_arch STREQUAL "arm64")
+    set(rk3576_targets kernscope_m1 kernscope_m2 kernscope_m3 kernscope_m4
+        kernscope_m2_bench kernscope_m3_bench kernscope_m4_bench)
+    foreach(target IN LISTS rk3576_targets)
+        list(APPEND rk3576_binaries "$<TARGET_FILE:${target}>")
+    endforeach()
+    set(rk3576_deploy "${CMAKE_BINARY_DIR}/deploy-rk3576")
+    add_custom_target(deploy-rk3576
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "${rk3576_deploy}"
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+                ${rk3576_binaries}
+                "${CMAKE_CURRENT_SOURCE_DIR}/scripts/m5_board_verify.sh"
+                "${rk3576_deploy}"
+        DEPENDS ${rk3576_targets} "${CMAKE_CURRENT_SOURCE_DIR}/scripts/m5_board_verify.sh"
+        VERBATIM)
+endif()

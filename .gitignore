@@ -13,5 +13,6 @@ vmlinux.h
 perf.data*
 *.log
 *.svg
+!docs/images/*.svg
 __pycache__/
 *.pyc
